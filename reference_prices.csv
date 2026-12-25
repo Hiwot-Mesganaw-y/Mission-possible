@@ -1,0 +1,16 @@
+product,origin,median_price_per_kg,log_sd
+rice,India,0.55,0.22
+rice,Thailand,0.70,0.22
+rice,Pakistan,0.52,0.25
+sugar,India,0.50,0.20
+sugar,Brazil,0.48,0.20
+sugar,UAE,0.62,0.25
+cement,Turkey,0.08,0.30
+cement,China,0.07,0.30
+cement,UAE,0.09,0.30
+vegetable_oil,Malaysia,1.20,0.18
+vegetable_oil,Indonesia,1.15,0.18
+vegetable_oil,UAE,1.35,0.22
+wheat_flour,Turkey,0.45,0.20
+wheat_flour,UAE,0.50,0.22
+wheat_flour,India,0.42,0.22
