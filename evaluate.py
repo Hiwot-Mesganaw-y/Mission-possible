@@ -1,30 +1,11 @@
 """
-evaluate.py (v2)  -  four detectors, tested honestly on future months.
-
-Detectors
-  1. rule         flag if declared price < 60% of the reference median
-  2. z-score      flag if the price is more than 2 "normal spreads" below the median
-  3. ML (price)   gradient boosting using price features only
-  4. ML + history gradient boosting that also sees the importer's PAST pricing behaviour
-
-How the test is kept honest
-  * time split: train on early months, test on later months
-  * importer history uses only declarations from EARLIER months, and no labels
-  * importer_id is never given to the model (it cannot memorise names)
-  * the importer size group is used only to CHECK fairness, never as a feature
-
-Outputs (in data/)
-  results.csv, fairness.csv, flagged_examples.csv, recall_vs_budget.png
-
-Usage:
-    python evaluate.py
-    python evaluate.py --budget 0.03 --train-until 18
+evaluate.py (v2.1) - four detectors, tested honestly on future months + saves trained model.
 """
 import argparse
 import os
+import joblib
 
 import matplotlib
-
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
@@ -32,16 +13,13 @@ import pandas as pd
 from sklearn.ensemble import HistGradientBoostingClassifier
 
 
-# ----------------------------------------------------------------------------
-# features
-# ----------------------------------------------------------------------------
 def add_price_features(df, ref):
     df = df.merge(ref, on=["product", "origin"], how="left")
     if df["median_price_per_kg"].isna().any():
         raise ValueError("Some product/origin pairs are missing from reference_prices.csv")
     df["ratio"] = df["declared_price_per_kg"] / df["median_price_per_kg"]
     df["log_ratio"] = np.log(df["ratio"])
-    df["z"] = df["log_ratio"] / df["log_sd"]  # distance from normal, in "normal spreads"
+    df["z"] = df["log_ratio"] / df["log_sd"]
     df["log_weight"] = np.log(df["weight_kg"])
     return df
 
@@ -60,9 +38,6 @@ def add_importer_history(df):
     return df.merge(g[["importer_id", "month", "hist_n", "hist_z"]], on=["importer_id", "month"], how="left")
 
 
-# ----------------------------------------------------------------------------
-# metrics
-# ----------------------------------------------------------------------------
 def top_k(score, k):
     return np.argsort(-np.asarray(score), kind="stable")[:k]
 
@@ -96,9 +71,6 @@ def pct(x):
     return f"{100 * x:.1f}%"
 
 
-# ----------------------------------------------------------------------------
-# main
-# ----------------------------------------------------------------------------
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--data", default="data/declarations.csv")
@@ -133,6 +105,8 @@ def main():
         X = pd.concat([d[feats], pd.get_dummies(d[["product", "origin"]])], axis=1)
         return X.astype(float)
 
+    saved_artifacts = {}
+
     for name, feats in [
         ("ML (price only)", ["z", "log_ratio", "log_weight"]),
         ("ML + importer history", ["z", "log_ratio", "log_weight", "hist_z", "hist_n"]),
@@ -142,8 +116,14 @@ def main():
         model = HistGradientBoostingClassifier(random_state=0).fit(Xtr, train["is_fraud"])
         prob = model.predict_proba(Xte)[:, 1]
         scores[name], flags[name] = prob, prob > 0.5
+        if name == "ML + importer history":
+            saved_artifacts = {
+                "model": model,
+                "columns": list(Xtr.columns),
+                "features": feats,
+                "ref_path": args.ref,
+            }
 
-    # ---- main table --------------------------------------------------------
     bname = f"{int(args.budget * 100)}%"
     rows = []
     for name in scores:
@@ -161,7 +141,6 @@ def main():
     print("\n=== Main results (test months only) ===\n")
     print(res.to_string())
 
-    # ---- fairness: do honest traders get flagged unequally? ----------------
     honest = test["is_fraud"] == 0
     fair = {}
     for name in scores:
@@ -171,7 +150,6 @@ def main():
     print("\n=== Fairness check: honest declarations wrongly flagged, by importer size ===\n")
     print(fair.map(pct).to_string())
 
-    # ---- reasons: why was each shipment flagged? ---------------------------
     best = "ML + importer history"
     t = test.copy()
     t["ml_score"] = scores[best]
@@ -196,11 +174,10 @@ def main():
             "normal_low", "normal_high", "pct_below_median", "ml_score", "reason", "is_fraud"]
     os.makedirs("data", exist_ok=True)
     flagged[cols].to_csv("data/flagged_examples.csv", index=False)
-    print("\n=== Example flags with reasons (top 3) ===\n")
-    for _, r in flagged.head(3).iterrows():
-        print(f"- declaration {int(r.declaration_id)}: {r.reason}")
 
-    # ---- plot --------------------------------------------------------------
+    # Save the trained ML + importer history model
+    joblib.dump(saved_artifacts, "data/fraud_detector.joblib")
+
     budgets = np.linspace(0.005, 0.20, 40)
     plt.figure(figsize=(7, 4.5))
     for name in scores:
@@ -216,7 +193,7 @@ def main():
 
     res.to_csv("data/results.csv")
     fair.to_csv("data/fairness.csv")
-    print("\nSaved: data/results.csv, data/fairness.csv, data/flagged_examples.csv, data/recall_vs_budget.png\n")
+    print("\nSaved: data/results.csv, data/fairness.csv, data/flagged_examples.csv, data/recall_vs_budget.png, data/fraud_detector.joblib\n")
 
 
 if __name__ == "__main__":
